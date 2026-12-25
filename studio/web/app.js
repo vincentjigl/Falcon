@@ -1,3 +1,4 @@
+import {beginAV,addAV,finishAV} from './av-diagnostic.js';
 import { setText, setAttr, initializeI18n } from './i18n.js';
 import { createAudioInspector } from './audio-inspector.js';
 import { createPlaybackUpsampler } from './playback-resampler.js';
@@ -79,7 +80,7 @@ function notice(message, error = false, params = {}) {
 }
 function errorMessage(error) {
   const names = {
-    NotAllowedError: '摄像头或麦克风访问被拒绝。请在浏览器地址栏和 macOS「隐私与安全性」中允许访问，然后重试。',
+    NotAllowedError: '摄像头或麦克风访问被拒绝。请检查地址栏中的网站权限，或点击「设备自检」分别测试。',
     NotFoundError: '没有找到可用的摄像头或麦克风。请连接设备后重试。',
     NotReadableError: '设备暂时无法使用。请关闭其他正在使用摄像头或麦克风的应用后重试。',
     OverconstrainedError: '所选设备已不可用，请重新选择设备。',
@@ -134,7 +135,7 @@ function applyStatus(status) {
   setText($('enginePill').querySelector('span'), title);
   setText($('modelState'), status.ready ? '就绪 · 可开始' : loading ? '加载中…' : status.error ? '加载失败' : '尚未加载');
   setText($('modelDevice'), (status.device || '自动选择').toUpperCase());
-  if (status.ready) setText($('modelFootnote'), '本机推理 · 摄像头与麦克风不上传云端');
+  if (status.ready) setText($('modelFootnote'), '远程推理 · 麦克风音频和嘴部图像发送至 10.8.2.10');
   else if (status.error) setText($('modelFootnote'), status.error);
   else setText($('modelFootnote'), loading ? '正在读取权重，首次启动可能需要稍等。' : '首次加载需要片刻，完成后即可开始。');
   if (status.error && status.error !== state.lastError) {
@@ -265,6 +266,7 @@ async function openCapture(deviceIds = {}) {
     setSession('正在启动摄像头预览');
     await bounded($('cameraVideo').play(), 12000, '摄像头预览启动超时，请检查摄像头是否被其他程序占用后重试。');
     if (generation !== state.generation) return;
+    $('cameraPlaceholder').hidden = true;
     setSession('正在加载音频采集模块');
     await bounded(context.audioWorklet.addModule('/static/capture-worklet.js'), 15000, '音频采集模块加载超时，请检查网络后重试。');
     if (generation !== state.generation) return;
@@ -278,7 +280,6 @@ async function openCapture(deviceIds = {}) {
     }));
     await startVideoCapture(generation);
     if (generation !== state.generation) return;
-    $('cameraPlaceholder').hidden = true;
     $('cameraOverlay').hidden = false;
     $('cameraState').classList.add('active');
     setText($('cameraState').querySelector('span'), '设备已连接');
@@ -574,7 +575,7 @@ async function captureFrame() {
   cropContext.putImageData(frame, 0, 0);
   addFrame(time, cropCanvas.toDataURL('image/jpeg', .88).split(',')[1]);
 }
-function frameWindow(startTime, endTime) {
+function frameWindow(startTime, endTime, times) {
   const epochTime = state.audioOrigin + state.sessionEpoch / RATE;
   const padded = startTime < epochTime;
   // Synthetic history uses this target's first valid frame, never a preview or old target.
@@ -586,10 +587,11 @@ function frameWindow(startTime, endTime) {
   const frames = [];
   for (let n = 0; n < FPS * 2; n++) {
     const targetTime = startTime + (n + .5) / FPS;
-    if (padded && targetTime < epochTime) { frames.push(state.frames[first].data); continue; }
+    if (padded && targetTime < epochTime) { times.push(null); frames.push(state.frames[first].data); continue; }
     while (index + 1 < state.frames.length && Math.abs(state.frames[index + 1].time - targetTime) < Math.abs(state.frames[index].time - targetTime)) index++;
     // Refuse stale video, e.g. background-tab timer throttling, instead of desynchronizing silently.
     if (Math.abs(state.frames[index].time - targetTime) > .16) return null;
+    times.push(Math.round((state.frames[index].time - startTime)*1000000));
     frames.push(state.frames[index].data);
   }
   return frames;
@@ -626,7 +628,8 @@ function maybeInfer() {
   if (state.draining && state.lastSentEnd) end = Math.min(end, state.lastSentEnd + HOP);
   if (end < state.lastSentEnd + HOP) return;
   const startTime = state.audioOrigin + (end - WINDOW) / RATE;
-  const frames = frameWindow(startTime, state.audioOrigin + end / RATE);
+  const times = [];
+  const frames = frameWindow(startTime, state.audioOrigin + end / RATE, times);
   if (!frames) return;
   const audio = new Float32Array(WINDOW);
   for (let i = 0; i < WINDOW; i++) {
@@ -644,7 +647,11 @@ function maybeInfer() {
     if (state.inFlight?.id === id) { stopCapture(); notice('本次推理超过 60 秒，已停止采集。请检查模型服务和计算设备后重试。', true); }
   }, 60000) };
   try {
-    state.socket.send(JSON.stringify({ type: 'infer', id, audio: encodeFloat32(audio), frames, window_seconds: 2, hop_seconds: .5, end_sample: end + LEFT_CONTEXT, reset }));
+    const packet = { type: 'infer', id, audio: encodeFloat32(audio), frames, window_seconds: 2, hop_seconds: .5, end_sample: end + LEFT_CONTEXT, reset };
+    state.socket.send(JSON.stringify(packet));
+    addAV(packet,{frame_us:times,session_end:end-state.sessionStart,epoch:state.inferenceEpoch,
+      mode:state.trackingMode,tracking:state.trackingStatus,roi:state.roi,missed,variant:state.status.variant,
+      tailPadding:!!state.draining});
     state.lastSentEnd = end;
     state.needsReset = false;
   } catch (error) {
@@ -685,6 +692,7 @@ async function startSession() {
     socket.onerror = () => { if (state.running) { stopCapture(); notice('分离服务连接出错，录音已保留。请检查服务后重试。', true); } };
     socket.onclose = () => { if (generation === state.generation && state.running) { stopCapture(); notice('分离服务连接已关闭，录音已保留。', true); } };
     resetRecording();
+    beginAV();
     state.running = true;
     captureHealth.startedAt = captureHealth.resultAt = performance.now();
     captureHealth.warning = '';
@@ -996,6 +1004,7 @@ function stopCapture() {
   $('inputLevel').textContent = '−∞ dB';
   setText($('outputCaption'), state.recordingSamples ? '已保存本次分离片段' : '等待真实模型输出');
   setSession(state.recordingSamples ? '设备已关闭，声音已留存' : '设备已关闭', '开启设备即可开始新的会话');
+  finishAV();
   finalizeRecording();
   refreshTrackingUI();
 }

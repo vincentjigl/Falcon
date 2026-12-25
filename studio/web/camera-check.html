@@ -1,0 +1,6 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Falcon · 设备自检</title>
+<style>body{margin:5vh auto;width:min(92%,760px);background:#151b14;color:#edf3e6;font:16px/1.65 system-ui}video{width:100%;max-height:48vh;aspect-ratio:16/9;background:#080b07;border-radius:16px;object-fit:contain}button,a{display:inline-block;font:inherit;color:#bced88;border:1px solid #719155;border-radius:12px;margin:4px 8px 4px 0;padding:8px 14px;background:#222e1e;text-decoration:none}button{cursor:pointer}button:first-of-type{background:#bced88;color:#111}p{color:#bcc7b6}output{display:block;margin:10px 0;overflow-wrap:anywhere}button:disabled{opacity:.6}</style>
+<h1>Falcon · 设备自检</h1><p>先测试摄像头，再单独检查麦克风。此页仅在浏览器内测试，不录制、不上传。</p>
+<video autoplay muted playsinline></video><br><button id="cam">只开摄像头</button><button id="mic">测试麦克风</button><button id="stop">关闭预览</button><a href="/">返回 Falcon</a>
+<output id="camera">摄像头 · 未测试</output><output id="microphone">麦克风 · 未测试</output>
+<p>若显示“已阻止”，请点击地址栏左侧的网站设置图标，允许相应设备后刷新。若有分辨率但画面全黑，请检查镜头遮挡和相机隐私开关。</p><script src="/static/camera-check.js"></script></html>
